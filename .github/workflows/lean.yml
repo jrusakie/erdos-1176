@@ -1,26 +1,66 @@
 name: Lean
 on:
   workflow_dispatch:
+    inputs:
+      target_ref:
+        description: "Optional commit SHA or ref to verify from scratch (defaults to current commit)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   verify:
-    name: Build, audit and replay
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
+    name: Clean-room build, audit, dual replay and leanchecker --fresh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
     env:
       LEAN_NUM_THREADS: "1"
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.target_ref || github.sha }}
           persist-credentials: false
 
+      - name: Confirm clean hosted runner and absence of project build cache
+        shell: bash
+        env:
+          TARGET_REF: ${{ inputs.target_ref }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e lean/.lake
+          checked_sha=$(git rev-parse HEAD)
+          tree_sha=$(git rev-parse 'HEAD^{tree}')
+          if [[ -n "$TARGET_REF" && "$TARGET_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            test "$checked_sha" = "$TARGET_REF"
+          fi
+          mkdir -p "$RUNNER_TEMP/reports"
+          {
+            echo "checked_out_sha=$checked_sha"
+            echo "checked_out_tree=$tree_sha"
+            echo "workflow_ref=$GITHUB_REF"
+            echo "workflow_sha=$GITHUB_SHA"
+            echo "target_ref=${TARGET_REF:-$GITHUB_SHA}"
+            echo "runner_os=$(uname -srmo)"
+            echo "runner_environment=$RUNNER_ENVIRONMENT"
+            echo "cpu_count=$(nproc)"
+            echo "utc_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } | tee "$RUNNER_TEMP/reports/environment.txt"
+          df -h /
+          free -h
+
       - name: Verify the source inventory and regenerate the statement check
-        run: bash verify.sh --sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash verify.sh --sources | tee "$RUNNER_TEMP/reports/sources.log"
+
       - name: Compare both source statements with the upstream revision
+        shell: bash
         run: |
           set -euo pipefail
           revision=e67fd72ee1f47cc0f1056536be90f642ba124d55
@@ -28,15 +68,209 @@ jobs:
             mkdir -p "$RUNNER_TEMP/upstream/$(dirname "$file")"
             curl --fail --location --retry 3 "https://raw.githubusercontent.com/google-deepmind/formal-conjectures/$revision/$file" --output "$RUNNER_TEMP/upstream/$file"
           done
-          python3 checks/compare.py "$RUNNER_TEMP/upstream"
-      - name: Build project and audit the axiom dependencies
+          python3 checks/compare.py "$RUNNER_TEMP/upstream" | tee "$RUNNER_TEMP/reports/upstream-compare.log"
+
+      - name: Build project from scratch (no GitHub cache, Mathlib cache only), run leanchecker and audit axioms
         uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1
         with:
           lake-package-directory: lean
+          use-github-cache: "false"
+          use-mathlib-cache: "true"
           build: "true"
+          leanchecker: "true"
+          leanchecker-args: "-v OAI.SetTheory.PartitionConsistency Erdos1176 Puente Positiva Interfaz Conjunta"
           axiom-audit: "true"
           axiom-audit-root: Erdos1176
           axiom-audit-allow: propext,Classical.choice,Quot.sound
 
-      - name: Check both implications, replay with Lean and Lean4Lean and run regression tests
-        run: bash verify.sh --dual
+      - name: Check both implications, replay with Lean and Lean4Lean and run mutation and regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash verify.sh --dual 2>&1 | tee "$RUNNER_TEMP/reports/verify-dual.log"
+
+      - name: Replay both proof branches from empty environments with leanchecker --fresh
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd lean
+          ELAN_TOOLCHAIN=$(cat lean-toolchain)
+          export ELAN_TOOLCHAIN
+          export LEAN_PATH="$(lake env printenv LEAN_PATH)"
+          for mod in Erdos1176 Conjunta; do
+            echo "=== leanchecker -v --fresh $mod (UTC $(date -u +%Y-%m-%dT%H:%M:%SZ)) ==="
+            if [[ -x /usr/bin/time ]]; then
+              /usr/bin/time -v leanchecker -v --fresh "$mod" 2>&1 | tee "$RUNNER_TEMP/reports/leanchecker-fresh-${mod}.log"
+            else
+              time leanchecker -v --fresh "$mod" 2>&1 | tee "$RUNNER_TEMP/reports/leanchecker-fresh-${mod}.log"
+            fi
+          done
+
+      - name: Generate reproducible verification report and job summary
+        if: always()
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          TARGET_REF: ${{ inputs.target_ref }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, pathlib, platform, re, shutil, subprocess
+
+          out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'reports'
+          out.mkdir(parents=True, exist_ok=True)
+
+          def cmd(args, cwd=None):
+              return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+          def sha256_file(path):
+              return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+          checked_sha = cmd(['git', 'rev-parse', 'HEAD'])
+          tree_sha = cmd(['git', 'rev-parse', 'HEAD^{tree}'])
+          lean_toolchain = pathlib.Path('lean/lean-toolchain').read_text().strip()
+          lean_version = cmd(['lean', '--version'], cwd='lean') if shutil.which('lean') else 'unavailable'
+
+          lean_files = sorted([
+              *pathlib.Path('lean').glob('*.lean'),
+              *pathlib.Path('checks').rglob('*.lean'),
+              *(p for name in ('Erdos1176', 'Puente', 'Positiva', 'OAI')
+                for p in (pathlib.Path('lean') / name).rglob('*.lean'))
+          ])
+          lean_body = ''.join(f'{sha256_file(p)}  {p.as_posix()}\n' for p in lean_files)
+          lean_inventory_sha = hashlib.sha256(lean_body.encode()).hexdigest()
+
+          manifest_pkgs = json.loads(pathlib.Path('lean/lake-manifest.json').read_text())['packages']
+          deps = []
+          for p in manifest_pkgs:
+              repo_dir = pathlib.Path('lean/.lake/packages') / p['name']
+              actual = cmd(['git', '-C', str(repo_dir), 'rev-parse', 'HEAD']) if repo_dir.exists() else None
+              deps.append({'name': p['name'], 'pinned_rev': p['rev'], 'actual_rev': actual})
+
+          def read_log(name):
+              p = out / name
+              return p.read_text(errors='replace') if p.exists() else ''
+
+          dual_log = read_log('verify-dual.log')
+          fresh_erdos = read_log('leanchecker-fresh-Erdos1176.log')
+          fresh_conjunta = read_log('leanchecker-fresh-Conjunta.log')
+
+          def extract_metric(text, pattern):
+              m = re.search(pattern, text, re.M)
+              return m.group(0) if m else None
+
+          def extract_time(text):
+              info = {}
+              for key, pat in [
+                  ('replaying', r'^replaying .*$'),
+                  ('elapsed', r'Elapsed \(wall clock\) time.*: (.+)$'),
+                  ('user_seconds', r'User time \(seconds\): (.+)$'),
+                  ('sys_seconds', r'System time \(seconds\): (.+)$'),
+                  ('max_rss_kb', r'Maximum resident set size \(kbytes\): (.+)$'),
+                  ('exit_status', r'Exit status: (.+)$'),
+              ]:
+                  m = re.search(pat, text, re.M)
+                  if m:
+                      info[key] = m.group(1).strip() if m.lastindex else m.group(0).strip()
+              return info
+
+          report = {
+              'utc_completed': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'job_status': os.environ.get('JOB_STATUS'),
+              'run_url': os.environ.get('RUN_URL'),
+              'run_id': os.environ.get('RUN_ID'),
+              'run_attempt': os.environ.get('RUN_ATTEMPT'),
+              'repository': os.environ.get('GITHUB_REPOSITORY'),
+              'workflow_sha': os.environ.get('GITHUB_SHA'),
+              'target_ref': os.environ.get('TARGET_REF') or os.environ.get('GITHUB_SHA'),
+              'checked_out_sha': checked_sha,
+              'checked_out_tree': tree_sha,
+              'runner': {
+                  'environment': os.environ.get('RUNNER_ENVIRONMENT'),
+                  'platform': platform.platform(),
+                  'machine': platform.machine(),
+              },
+              'cache_policy': {
+                  'github_actions_cache': False,
+                  'project_lake_absent_at_start': True,
+                  'mathlib_official_cache': 'https://cache.mathlib.org/mathlib4',
+              },
+              'versions': {
+                  'lean_toolchain': lean_toolchain,
+                  'lean_version': lean_version,
+                  'formal_conjectures_upstream': 'e67fd72ee1f47cc0f1056536be90f642ba124d55',
+                  'lean4lean_rev': pathlib.Path('checks/lean4lean/checker.rev').read_text().strip(),
+                  'lean_action_sha': '841eaf6e2f0625d0822542fb7d8c2ebde453927c',
+                  'lake_packages': deps,
+              },
+              'checksums': {
+                  'SHA256SUMS_sha256': sha256_file('SHA256SUMS'),
+                  'SHA256SUMS_entries': len(pathlib.Path('SHA256SUMS').read_text().splitlines()),
+                  'lean_source_count': len(lean_files),
+                  'lean_source_inventory_sha256': lean_inventory_sha,
+                  '1176_pdf_sha256': sha256_file('1176.pdf'),
+                  '1176_tex_sha256': sha256_file('1176.tex'),
+              },
+              'checks': {
+                  'sources_ok': 'SOURCES OK' in read_log('sources.log'),
+                  'closure_line': extract_metric(dual_log, r'^CLOSURE OK .*$'),
+                  'lean4lean_line': extract_metric(dual_log, r'^Lean4Lean added .*$'),
+                  'both_kernels_line': extract_metric(dual_log, r'^BOTH .*$'),
+                  'regression_line': extract_metric(dual_log, r'^casos .*$'),
+                  'verify_dual_passed': 'Verification passed.' in dual_log,
+                  'leanchecker_fresh_Erdos1176': extract_time(fresh_erdos),
+                  'leanchecker_fresh_Conjunta': extract_time(fresh_conjunta),
+              },
+          }
+          (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+
+          md = [
+              '# Reproducible Verification Report · Erdős #1176',
+              '',
+              f"- **Run URL**: {report['run_url']}",
+              f"- **Checked-out commit**: `{checked_sha}` (tree `{tree_sha}`)",
+              f"- **Workflow commit**: `{report['workflow_sha']}`",
+              f"- **Status**: `{report['job_status']}`",
+              f"- **UTC completed**: `{report['utc_completed']}`",
+              '- **Cache policy**: GitHub Actions cache **disabled** (`use-github-cache: false`); official Mathlib cache only (`https://cache.mathlib.org/mathlib4`); project built from scratch.',
+              f"- **Lean**: `{lean_version}` (`{lean_toolchain}`)",
+              f"- **Lean sources**: `{len(lean_files)}` files, combined SHA-256 `{lean_inventory_sha}`",
+              f"- **SHA256SUMS**: `{report['checksums']['SHA256SUMS_entries']}` entries, file SHA-256 `{report['checksums']['SHA256SUMS_sha256']}`",
+              f"- **1176.pdf SHA-256**: `{report['checksums']['1176_pdf_sha256']}`",
+              f"- **1176.tex SHA-256**: `{report['checksums']['1176_tex_sha256']}`",
+              '',
+              '## Verification summary',
+              '',
+              f"- `verify.sh --sources`: `{report['checks']['sources_ok']}`",
+              f"- `verify.sh --dual`: `{report['checks']['verify_dual_passed']}`",
+              f"- Closure replay: `{report['checks']['closure_line']}`",
+              f"- Lean4Lean: `{report['checks']['lean4lean_line']}` / `{report['checks']['both_kernels_line']}`",
+              f"- Regression suite: `{report['checks']['regression_line']}`",
+              f"- `leanchecker -v --fresh Erdos1176`: `{json.dumps(report['checks']['leanchecker_fresh_Erdos1176'])}`",
+              f"- `leanchecker -v --fresh Conjunta`: `{json.dumps(report['checks']['leanchecker_fresh_Conjunta'])}`",
+              '',
+              '## Pinned Lake packages',
+              '',
+              '| Package | Pinned rev | Verified HEAD |',
+              '|---|---|---|',
+              *[f"| `{d['name']}` | `{d['pinned_rev']}` | `{d['actual_rev']}` |" for d in deps],
+              '',
+          ]
+          summary = '\n'.join(md)
+          (out / 'REPORT.md').write_text(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write(summary)
+          print(summary)
+          PY
+
+      - name: Upload reproducible verification report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verification-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: error
+          retention-days: 90

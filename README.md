@@ -1,6 +1,11 @@
 # Erdős problem 1176 · Simultaneous chromatic number
 
-[Research draft III-C3b](1176.pdf) · [LaTeX source](1176.tex) · [Joint theorem](lean/Conjunta.lean) · [Verification runs](https://github.com/jrusakie/erdos-1176/actions/workflows/lean.yml)
+**Juan Rusakiewicz Serna** · *Independent Researcher, Spain*<br>
+[juan@rusakiewicz.com](mailto:juan@rusakiewicz.com) · [ORCID 0009-0005-3830-8689](https://orcid.org/0009-0005-3830-8689)
+
+[![Palomar](https://data.palomar-registry.org/badges/PALOMAR-2026-12-25-000081.svg)](https://palomar-registry.org/entry.html?id=PALOMAR-2026-12-25-000081)
+
+[Research draft III-C3c](1176.pdf) · [LaTeX source](1176.tex) · [Joint theorem](lean/Conjunta.lean) · [Verification runs](https://github.com/jrusakie/erdos-1176/actions/workflows/lean.yml)
 
 **Result for review.** Assuming ZFC is consistent, the two theories $\mathrm{ZFC}+\mathrm{GCH}+Q$ and $\mathrm{ZFC}+\mathrm{GCH}+\neg Q$ are each consistent. Thus neither ZFC nor ZFC + GCH decides $Q$ under that assumption.
 
@@ -16,7 +21,10 @@ The negative construction adds a graph on $\omega_1$ of uncountable chromatic nu
 |---|---|
 | [e892f16](https://github.com/jrusakie/erdos-1176/tree/e892f1608346d4b0fddda6e27af35d81a991b3c9) | The [original GitHub Actions run](https://github.com/jrusakie/erdos-1176/actions/runs/51138239219) and the [AI assessment marked VERIFIED](https://erdosproblemaday.com/submission/5xek6z) refer to this commit. The AI reviewer read the CI logs and §1 of the paper. It did not independently rebuild the project or review the remaining sections. |
 | [c2c87bb](https://github.com/jrusakie/erdos-1176/tree/c2c87bbb45b11f3fe9b1222f989adfe6713e39c4) | Expanded the author's name. The Lean sources and verification scripts were unchanged. |
-| III-C3b | Adds the formal transfer, the positive direction, joint conclusions, checks and appendices. The earlier assessment does not cover these additions. For this version check the exact commit shown on the workflow run. |
+| [III-C3b](https://github.com/jrusakie/erdos-1176/tree/aebbeadb3e40f85d37f23c5462c4382b608ce089) | Adds the formal transfer, the positive direction, joint conclusions, checks and appendices. The earlier assessment does not cover these additions. See the [verification run](https://github.com/jrusakie/erdos-1176/actions/runs/51486281485). |
+| III-C3c | Editorial revision of III-C3b. Updates the first page, PDF metadata, citation and documentation. The mathematical text, Lean sources and checks are unchanged. |
+
+[Palomar v1](https://palomar-registry.org/entry.html?id=PALOMAR-2026-12-25-000081&version=1) records three declarations from the [Lean 4.36.0 port](https://github.com/jrusakie/erdos-1176/tree/9d1155ba7234311733b1338f9c63381654b9f416). They cover the interpretation of $Q$ in `ZFSet`, the two relative consistency implications with GCH and the four nonderivability statements. The registered commit contains draft III-C3b. The instructions below apply to the Lean 4.34.1 development on this branch.
 
 When citing the draft, include the full commit from `git rev-parse HEAD` and the [citation metadata](CITATION.cff). The [SHA-256 inventory](SHA256SUMS) covers the files of this revision except the inventory itself. It checks file identity, without establishing priority or authorship.
 
@@ -62,4 +70,4 @@ To rebuild the paper in a separate directory, copy `1176.tex` there and run `tec
 
 ## Authorship and assistance
 
-Juan Rusakiewicz Serna, December 2026. This draft uses AI assistance in the mathematical construction, formalization, checking and writing. Claude Opus 5.6 generated the original forcing proof and Lean development. OpenAI Codex (GPT-6) checked and revised them, supplied the bounded bookkeeping argument and prepared the exposition. For this revision Claude Opus 5.6 wrote the 37 Puente modules and the six Positiva modules, contributed to Appendix C and supplied independent specifications and adversarial tests. OpenAI Codex (GPT-6.3-Astra) audited and integrated the results, developed the smaller construction, wrote supplementary arguments and checks, and prepared the revised paper and verification scripts. The provenance paragraph in §8 of the paper gives the detailed allocation. See [NOTICE](NOTICE) for third-party material and credits.
+Juan Rusakiewicz Serna, December 2026. This draft uses AI assistance in the mathematical construction, formalization, checking and writing. Claude Opus 5.6 generated the original forcing proof and Lean development. OpenAI Codex (GPT-6) checked and revised them, supplied the bounded bookkeeping argument and prepared the exposition. For III-C3b, Claude Opus 5.6 wrote the 37 Puente modules and the six Positiva modules, contributed to Appendix C and supplied independent specifications and adversarial tests. OpenAI Codex (GPT-6.3-Astra) audited and integrated the results, developed the smaller construction, wrote supplementary arguments and checks, and prepared the revised paper and verification scripts. The provenance paragraph in §8 of the paper gives the detailed allocation. See [NOTICE](NOTICE) for third-party material and credits.
